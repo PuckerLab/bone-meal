@@ -1,4 +1,4 @@
-# Transporter phylogeny workflow
+# BonePowder
 
 This is a clean copy of the workflow that I am currently using for the ABCC, MATE and P3A transporter analyses.
 
