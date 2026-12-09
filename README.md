@@ -1,145 +1,97 @@
 # BoneMeal
 
-This is a clean copy of the workflow that I am currently using for the ABCC, MATE and P3A transporter analyses.
+BoneMeal searches plant proteomes for proteins related to a set of bait sequences and infers a comparative gene-family tree. Use the resulting trees and sequence mappings to investigate the distribution of homologues and to choose genes for closer phylogenetic, synteny, or expression analysis.
 
-It is being shared so the current scripts can be inspected.
+## Install
 
-## What is automated
-
-`run_phylogeny.sh` runs these steps:
-
-1. search each plant proteome with the bait proteins using BLASTp;
-2. retain the best homologues that pass the current filters;
-3. combine the selected proteins and bait sequences;
-4. normalize FASTA identifiers and write QC tables;
-5. align the proteins with MAFFT;
-6. trim the alignment;
-7. build a FastTree tree;
-8. build an IQ-TREE tree;
-9. validate sequence and tree contents;
-10. prepare the basic reference and Amborella files for iTOL.
-
-The current parameters are kept in `run_phylogeny.sh`:
-
-- up to 10 hits per bait and species;
-- minimum identity of 30%;
-- minimum alignment length of 30 amino acids;
-- BLASTp e-value of 0.001;
-- FastTree with `-lg -gamma`;
-- IQ-TREE with `LG+G`.
-
-## What is still manual
-
-After the main tree is built, the characterized references must be inspected manually.
-
-The additional scripts can be used to:
-
-- inspect the closest tree sequences around each reference;
-- compare references with Amborella sequences;
-- define candidate groups in `metadata/FAMILY_candidate_groups.tsv`;
-- extract the selected candidate splits;
-- check that the selected groups do not overlap;
-- prepare a rerooted tree for visualization.
-
-These steps require scientific judgment. The scripts do not decide which candidate groups are biologically correct.
-
-The four scripts used for this part were developed during the ABCC analysis:
-
-```text
-scripts/inspect_bait_neighborhood.py
-scripts/find_amborella_anchors.py
-scripts/find_candidate_splits.py
-scripts/prepare_candidate_view.py
-```
-
-MATE and P3A had not yet received accepted candidate-group tables when this clean copy was prepared.
-
-## Required software
-
-- Python 3
-- Biopython
-- NCBI BLAST+ (`blastp` and `makeblastdb`)
-- MAFFT
-- FastTree
-- IQ-TREE 2 (`iqtree2`)
-
-The current shell script uses `/vol/tests/test1/FastTree` as its default FastTree location. This can be replaced without editing the script by setting `FASTTREE_BIN` when the analysis is started.
-
-## Required input
-
-For a family called `FAMILY`, provide:
-
-```text
-baits/FAMILY_baits.fasta
-metadata/FAMILY_references.tsv
-/path/to/plant_proteomes/
-```
-
-The proteome directory must contain one protein FASTA per species. The accepted extensions are `.fasta`, `.fa` and `.faa`, including uppercase variants.
-
-`metadata/FAMILY_references.tsv` describes the characterized proteins and their evidence. A header-only template is included. Examples from ABCC, MATE and P3A are available in `metadata_examples/`.
-
-## Starting another family
-
-Copy this folder to the location where the new analysis should run. Replace `FAMILY` with the real family name.
-
-Prepare the bait FASTA:
-
-```text
-baits/FAMILY_baits.fasta
-```
-
-Copy and rename the metadata template:
+BoneMeal runs on Linux with Python 3.11 or later and Biopython. The search needs NCBI BLAST+ (`blastp` and `makeblastdb`). Alignment requires MAFFT, and tree inference requires FastTree, IQ-TREE, or both, depending on the selected method.
 
 ```bash
-cp metadata/FAMILY_references.tsv metadata/NEWFAMILY_references.tsv
+conda env create -f environment.yml
+conda activate bonemeal
+python3 bonemeal.py --help
+python3 bonemeal.py --version
 ```
 
-Complete the reference rows, then start the analysis from the project folder:
+With system executables already installed, you can install Biopython in a virtual environment using `python3 -m pip install biopython`. The usual executable names are detected from `PATH`. Use `--fasttree-bin <fasttree_path>` or `--iqtree-bin iqtree` if needed. The executable path, version and checksum are recorded for each analysis. Run the Python script by its absolute path from any working directory.
+
+## Start an analysis
+
+Prepare a protein FASTA with the sequences you want to use as baits. Use unique identifiers in the first whitespace-delimited field of each FASTA header. One proteome can be supplied as a FASTA. For a collection, put one proteome in each `.fa`, `.faa`, or `.fasta` file (case-insensitive). Use uncompressed input. Each file is a separate search and hit-ranking unit, even if several files represent the same species. Replace placeholders such as `<bait_fasta>` with your own paths or values, omitting the angle brackets.
 
 ```bash
-nohup ./run_phylogeny.sh NEWFAMILY baits/NEWFAMILY_baits.fasta /path/to/plant_proteomes > NEWFAMILY_full_run.log 2>&1 &
+python3 bonemeal.py --baits <bait_fasta> --subject <proteome_fasta> --out <output_dir> --cpu 4
+python3 bonemeal.py --baits <bait_fasta> --subjectdir <proteome_dir> --out <output_dir> --cpu 8 --treemethod both --references <references_tsv>
 ```
 
-If FastTree is somewhere else:
+The optional reference TSV describes evidence you have already curated. Use `tree_id` for the bait FASTA identifier or the normalized ID of a known tip. The columns `species` and `evidence_level` are used for annotation if present. Set `use_as_bait` to `yes` for a row that must resolve to a bait. The existing `metadata/FAMILY_references.tsv` and `metadata_examples/` are compatible. With no table, all baits are marked with uncertain evidence. A row identifying a missing or ambiguous sequence is reported as an error.
+
+## Use BoGAPlant
+
+BoneMeal can read the peptide layout used by a local BoGAPlant collection. Use the root containing `pep/`, the `pep/` directory itself, or a root with peptides stored one directory per assembly. A peptide file named `species__accession__vN.pep.fasta` identifies an annotation version for one assembly. Both NCBI `GCA`/`GCF` and dataset-specific `PBB` accession prefixes are supported. FASTAs are read in place. [BoGAPlant documentation](https://github.com/PuckerLab/BoGAPlant)
+
+Preview the selection before running the search. Without selectors, the catalog lists all available proteomes and an analysis uses all of them.
 
 ```bash
-FASTTREE_BIN=/path/to/FastTree nohup ./run_phylogeny.sh NEWFAMILY baits/NEWFAMILY_baits.fasta /path/to/plant_proteomes > NEWFAMILY_full_run.log 2>&1 &
+python3 bonemeal.py --bogaplant <bogaplant_path> --genus <genus> --list-proteomes
+python3 bonemeal.py --bogaplant <bogaplant_path> --assembly <assembly_accession> --baits <bait_fasta> --out <output_dir> --cpu 4
 ```
 
-Follow the run with:
+Repeat `--species`, `--genus`, `--family`, `--order`, or `--assembly` to match any of the values for that field. Different fields must all match. Spaces and underscores are equivalent in names and comparisons are case-insensitive. `--species-list` and `--assembly-list` take one value per line and also accept blank lines and lines beginning with `#`. By default all matching assemblies and annotation versions are retained. Use `--assembly-policy unique` to require at most one selected proteome per species, or specify the accessions to compare.
+
+Family, order, and BUSCO completeness require an assembly-keyed TSV supplied with `--taxonomy`. Start from `metadata/bogaplant_taxonomy.tsv`. Each row is keyed by the exact versioned `assembly` accession. Optional fields are `species`, `genus`, `family`, `order` and `busco_complete`. If populated, the species and genus must agree with the catalog. BUSCO completeness is a percentage from 0 to 100. `--min-busco` excludes unknown scores. Keep the BUSCO lineage and version with the source metadata and compare percentages only when the underlying assessments are comparable.
 
 ```bash
-tail -f NEWFAMILY_full_run.log
+python3 bonemeal.py --bogaplant <bogaplant_path> --taxonomy <taxonomy_tsv> --order <order> --list-proteomes
 ```
 
-The script recreates `results/hits/` unless `REUSE_HITS=1` is set. Check that another run is not active before starting it again.
+## Search, alignment, and inference
 
-When the tree has been inspected and candidate groups are ready to be defined, copy the second template:
+1. **Search and ranking.** BLASTp searches each proteome separately with an E-value threshold of 0.001 by default. BoneMeal then filters the reported local alignments (HSPs) by amino-acid identity (`--simcut`, default 30%) and alignment length (`--lencut`, default 30 columns including gaps). For each bait and proteome, it ranks the passing HSPs by bitscore and keeps up to `--number` (default 10), using the lab’s `load_best_blast_hits()` function from `scripts/collect_best_BLAST_hits.py`. Multiple HSPs from the same protein can occupy several places. BoneMeal writes that protein once per proteome and records each selected HSP in the hit table.
+2. **Optional filters.** Query and subject coverage thresholds apply to one HSP at a time. Coverage is the inclusive coordinate span divided by the full protein length with terminal stops removed. Enter `0`–`100` for `--query-coverage` and `--subject-coverage`. `--min-protein-length` is the minimum full subject length in residues. All three are disabled by default.
+3. **Dataset.** Baits and homologues are exported with unique, Newick-safe IDs. Identical sequences from different loci or files are kept. Duplicate first-token IDs within the same input fail because their origins cannot be resolved. Terminal stop symbols are removed before alignment. Internal stops and the uncommon symbols U, O and J are represented by X in the tree input, and the changes are counted in the mapping. The original selected sequences remain in the search FASTAs.
+4. **Alignment and trimming.** MAFFT runs in protein mode. Use `--alnmethod mafft-auto` to let MAFFT choose a strategy by alignment size. Trimming retains columns with a non-gap fraction of at least `--occupancy` (0.1 by default). Sequences that become entirely gaps are listed in `trim/excluded.tsv`. Losing a bait is an error.
+5. **Trees.** FastTree (default) uses LG and `-gamma`. IQ-TREE uses `LG+G` by default, with optional model selection via `--iqtree-model MFP`. If resources allow, request IQ-TREE SH-aLRT and ultrafast bootstrap with `--alrt 1000 --ufboot 1000`. Use `--seed` for reproducibility within the limits of the selected software and hardware. Both tree methods are available via `--treemethod both`. Each tree's terminal IDs must exactly match the retained alignment.
+6. **Annotation.** BoneMeal adds reference styles and symbols for iTOL. Trees are unrooted by default. An explicit `--outgroup TREE_ID` produces a display copy and leaves the inferred tree in its original form. For a multi-tip outgroup, repeat the option. The selected tips must be exactly one side of an edge.
+
+Similarity, detection by a particular bait, and proximity on an inferred protein tree are evidence to assess alongside other data. Orthology, substrate specificity, gene gains or losses, and gene-family expansions require additional evidence. Consider sampling, annotation quality, fragmentary sequences, isoforms and alternative models when interpreting a tree. Recovery depends on the HSPs returned under BLASTp's reporting defaults and on BoneMeal's subsequent filters and selection.
+
+## Inspect an existing tree
+
+After looking at the tree, you can supply `metadata/FAMILY_candidate_groups.tsv` with `clade_id`, semicolon-separated `anchors` (exact tree tip IDs), `color` and `label`. The anchor method returns the smallest side of an unrooted edge containing the anchors from the selected tree. Review the result on the tree with the branch support and surrounding topology. Tied memberships are written as alternatives and reported. Overlap between unique group assignments is rejected. Both the extracted tip lists and iTOL color strip use original normalized IDs.
 
 ```bash
-cp metadata/FAMILY_candidate_groups.tsv metadata/NEWFAMILY_candidate_groups.tsv
+python3 bonemeal.py inspect --tree <tree_file> --mapping <sequence_mapping_tsv> --candidate-groups <groups_tsv> --references <references_tsv> --out <inspection_dir>
 ```
 
-## Generated output
+The original scripts for inspecting reference neighborhoods and preparing candidate views remain in `scripts/`. Use `bonemeal.py` to run the full workflow.
 
-The main generated directories are:
+## Results and restart
 
-```text
-results/hits/        BLAST databases, raw searches and selected sequences
-results/dataset/     combined candidate and reference FASTA files
-results/alignment/   MAFFT and trimmed alignments
-results/trees/       FastTree and IQ-TREE files
-results/qc/          mappings, selected-hit tables and validation output
-results/itol/        iTOL annotation files
-results/clades/      candidate members after manual group definition
-```
+| Path inside the output directory | Contents |
+| --- | --- |
+| `run.json`, `status.json`, `commands.jsonl`, `logs/` | Input paths and checksums, parameters, versions, commands, durations, warnings, failures and stage counts |
+| `inputs/baits.fasta`, `inputs/proteomes.tsv` | Snapshot of the baits and a list of the proteomes used, their metadata and checksums |
+| `search/00001/`, etc. | Per-proteome checkpoints with ranked HSPs, selected proteins, and search counts, in the order of `inputs/proteomes.tsv` |
+| `dataset/all.fasta`, `dataset/homologues.fasta` | Combined protein FASTA and homologues-only FASTA |
+| `dataset/sequence_mapping.tsv` | Tree ID, original ID and header, source path, taxon, assembly, optional locus, and QC flags |
+| `dataset/selected_hits.tsv`, `dataset/search_summary.tsv` | Selected HSPs linked to tree IDs and per-bait/per-proteome counts including zero results |
+| `alignment/aligned.fasta`, `trim/trimmed.fasta` | MAFFT and occupancy-trimmed alignments, with excluded tips listed in `trim/excluded.tsv` |
+| `trees/fasttree/tree.nwk`, `trees/iqtree/tree.nwk` | Inferred trees, one directory per method with its associated files |
+| `itol/fasttree/`, `itol/iqtree/` | iTOL tracks, tip metadata, and optional root or candidate-split files |
 
-Generated results, comprehensive proteomes, alignments, trees, logs and BLAST databases are intentionally not included in this clean copy.
+Use a new or empty output directory. To restart, repeat the command with the same inputs and settings and append `--resume`. BoneMeal verifies input and completed-stage checksums. A failed stage is run again from the last published stage, including the last completed proteome in a search. An interrupted MAFFT or IQ-TREE stage restarts that stage. A `--stop-after search` or `--stop-after alignment` run can be continued by increasing the stop point on resume. Use another output directory for changed scientific settings, changed software, or inconsistent results.
 
-## Files in this copy
+Use `--cpu` for the total allocation. Proteomes are searched sequentially and BLASTp and MAFFT use that thread limit. IQ-TREE also receives that limit, and standard FastTree is single-threaded. Independent runs can use separate output directories. Databases and raw BLAST tables are temporary by default. Use `--db-cache <cache_dir>` to share matching database indexes across analyses and `--keep-raw-hits` to retain the raw tables. On a shared machine, consider disk space, tree memory and the total CPUs across all concurrent processes.
 
-- `run_phylogeny.sh` and the six common scripts were identical in ABCC, MATE and P3A.
-- The four candidate-inspection scripts were copied from ABCC without modification.
-- `metadata_examples/` contains only the small reference tables and the accepted ABCC candidate-group table.
-- No sequence dataset or completed analysis output is included.
+## Use results with other tools
+
+You can search a FASTA exported by KIPEs with `--subject`. Add curated KIPEs evidence to the reference TSV or join it to `sequence_mapping.tsv` by the original protein identifier and proteome. For a locus-level join to SynTREEny or to expression candidates from CoExpPhylo, supply `--loci` with columns `proteome`, `original_id`, and `locus_id`. Use the proteome filename from the inventory. Locus fields remain blank where a mapping is unavailable. The same mapping can be used to join conserved-region or residue annotations. Coordinates on the original sequence must be remapped before comparing them to columns of a trimmed alignment.
+
+BLASTp is the search backend. DIAMOND is a potential alternative for large runs. Its sensitivity settings, hit-reporting defaults and HSP behavior need separate validation against BLASTp before its results can be interpreted under the same selection rules. [DIAMOND command-line documentation](https://github.com/bbuchfink/diamond/wiki/3.-Command-line-options)
+
+## Development
+
+The CLI coordinates input selection, search, dataset assembly, alignment, inference and annotation using the modules in `bonemeal_core/`. Each published stage has a manifest and independently validated artifacts. Hit ranking, occupancy trimming and reference evidence tracks reuse the original lab scripts.
+
+Run small tests with `python3 -m unittest discover -s tests -v`. The search and alignment tests require BLAST+ and MAFFT on `PATH`. See [VALIDATION.md](VALIDATION.md) for the comparison with the original workflow.

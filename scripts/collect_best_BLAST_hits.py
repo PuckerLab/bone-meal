@@ -16,40 +16,51 @@ __usage__ = """
 							"""
 
 import os, sys, subprocess, glob
-from operator import itemgetter
+from collections import Counter, defaultdict
 
 # --- end of imports --- #
 
-def load_best_blast_hits( blast_result_file, number, simcut, lencut ):
-	"""! @brief load best blast hit per query """
-	
-	# --- initial loading --- #
-	best_hits = {}
-	with open( blast_result_file, "r" ) as f:
-		line = f.readline()
-		while line:
-			parts = line.strip().split('\t')
-			if float( parts[2] ) >= simcut:
-				if int( parts[3] ) >= lencut:
-					try:
-						best_hits[ parts[0] ].append( { 'score': float( parts[-1] ), 'seqID': parts[1] } )
-					except:
-						best_hits.update( { parts[0]: [ { 'score': float( parts[-1] ), 'seqID': parts[1] } ] } )
-			line = f.readline()
-	
-	selected_hits = []
-	for bait in list( best_hits.values() ):
-		if len( bait ) > number:
-			sorted_hits = list( sorted( bait, key=itemgetter('score') ) )[::-1]
-			i = 0
-			while i < number:
-				selected_hits.append( sorted_hits[i]['seqID'] )
-				i += 1
+def read_blast_rows(path):
+	"""Read the 12 columns of standard BLAST tabular output."""
+	with open(path, encoding="utf-8") as handle:
+		for line_number, line in enumerate(handle, 1):
+			row = line.rstrip("\n").split("\t")
+			if len(row) != 12:
+				raise ValueError(f"{path}:{line_number}: expected BLAST format 6")
+			yield row
+
+
+def load_best_blast_hits(blast_result_file, number, simcut, lencut, *,
+                         keep_hsp=None, return_details=False):
+	"""Select the best local alignments per bait, then deduplicate subject IDs.
+
+	With four arguments, return the original list of unique subject IDs.
+	BoneMeal requests the selected rows and counts to audit the same selection.
+	An optional filter can use the full row before the per-bait ranking.
+	"""
+	reported = Counter()
+	passing = defaultdict(list)
+	for row in read_blast_rows(blast_result_file):
+		bait = row[0]
+		reported[bait] += 1
+		if float(row[2]) >= simcut and int(row[3]) >= lencut:
+			if keep_hsp is None or keep_hsp(row):
+				passing[bait].append(row)
+
+	def bitscore(row):
+		return float(row[11])
+
+	selected = {}
+	for bait, rows in passing.items():
+		if len(rows) > number:
+			# Preserve the collector's tie behavior at the cutoff.
+			selected[bait] = sorted(rows, key=bitscore)[::-1][:max(0, number)]
 		else:
-			for each in bait:
-				selected_hits.append( each['seqID'] )
-	
-	return list( set( selected_hits ) )
+			selected[bait] = sorted(rows, key=bitscore, reverse=True)
+
+	if return_details:
+		return selected, reported, Counter({bait: len(rows) for bait, rows in passing.items()})
+	return list({row[1] for rows in selected.values() for row in rows})
 
 
 def load_sequences( fasta_file ):
@@ -147,10 +158,8 @@ def main( arguments ):
 					pass
 		print ("Number of selected sequences: " + str( counter ) )
 
-
-if '--baits' in sys.argv and '--subject' in sys.argv and '--out' in sys.argv:
-	main( sys.argv )
-elif '--baits' in sys.argv and '--subjectdir' in sys.argv and '--out' in sys.argv:
-	main( sys.argv )
-else:
-	sys.exit( __usage__ )
+if __name__ == "__main__":
+	if '--baits' in sys.argv and ('--subject' in sys.argv or '--subjectdir' in sys.argv) and '--out' in sys.argv:
+		main(sys.argv)
+	else:
+		sys.exit(__usage__)
