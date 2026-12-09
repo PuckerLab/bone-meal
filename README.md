@@ -82,16 +82,4 @@ The original scripts for inspecting reference neighborhoods and preparing candid
 
 Use a new or empty output directory. To restart, repeat the command with the same inputs and settings and append `--resume`. BoneMeal verifies input and completed-stage checksums. A failed stage is run again from the last published stage, including the last completed proteome in a search. An interrupted MAFFT or IQ-TREE stage restarts that stage. A `--stop-after search` or `--stop-after alignment` run can be continued by increasing the stop point on resume. Use another output directory for changed scientific settings, changed software, or inconsistent results.
 
-Use `--cpu` for the total allocation. Proteomes are searched sequentially and BLASTp and MAFFT use that thread limit. IQ-TREE also receives that limit, and standard FastTree is single-threaded. Independent runs can use separate output directories. Databases and raw BLAST tables are temporary by default. Use `--db-cache <cache_dir>` to share matching database indexes across analyses and `--keep-raw-hits` to retain the raw tables. On a shared machine, consider disk space, tree memory and the total CPUs across all concurrent processes.
-
-## Use results with other tools
-
-You can search a FASTA exported by KIPEs with `--subject`. Add curated KIPEs evidence to the reference TSV or join it to `sequence_mapping.tsv` by the original protein identifier and proteome. For a locus-level join to SynTREEny or to expression candidates from CoExpPhylo, supply `--loci` with columns `proteome`, `original_id`, and `locus_id`. Use the proteome filename from the inventory. Locus fields remain blank where a mapping is unavailable. The same mapping can be used to join conserved-region or residue annotations. Coordinates on the original sequence must be remapped before comparing them to columns of a trimmed alignment.
-
-BLASTp is the search backend. DIAMOND is a potential alternative for large runs. Its sensitivity settings, hit-reporting defaults and HSP behavior need separate validation against BLASTp before its results can be interpreted under the same selection rules. [DIAMOND command-line documentation](https://github.com/bbuchfink/diamond/wiki/3.-Command-line-options)
-
-## Development
-
-The CLI coordinates input selection, search, dataset assembly, alignment, inference and annotation using the modules in `bonemeal_core/`. Each published stage has a manifest and independently validated artifacts. Hit ranking, occupancy trimming and reference evidence tracks reuse the original lab scripts.
-
-Run small tests with `python3 -m unittest discover -s tests -v`. The search and alignment tests require BLAST+ and MAFFT on `PATH`. See [VALIDATION.md](VALIDATION.md) for the comparison with the original workflow.
+Use `--cpu` for the total allocation. Proteomes are searched sequentially and BLASTp and MAFFT use that thread limit. IQ-TREE also receives that limit, and standard FastTree is single-threaded. Independent runs can use separate output directories. Databases and raw BLAST tables are temporary by default. Use `--db-cache <cache_dir>` to share matching database indexes across analyses and `--keep-raw-hits` to retain the raw tables.
