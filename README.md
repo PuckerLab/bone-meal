@@ -6,14 +6,17 @@ BoneMeal searches plant proteomes for proteins related to a set of bait sequence
 
 BoneMeal runs on Linux with Python 3.11 or later and Biopython. The search needs NCBI BLAST+ (`blastp` and `makeblastdb`). Alignment requires MAFFT, and tree inference requires FastTree, IQ-TREE, or both, depending on the selected method.
 
+From the repository directory, create the Conda environment once. The `environment.yml` file installs Biopython, BLAST+, MAFFT, FastTree and IQ-TREE.
+
 ```bash
 conda env create -f environment.yml
 conda activate bonemeal
 python3 bonemeal.py --help
-python3 bonemeal.py --version
 ```
 
-With system executables already installed, you can install Biopython in a virtual environment using `python3 -m pip install biopython`. The usual executable names are detected from `PATH`. Use `--fasttree-bin <fasttree_path>` or `--iqtree-bin iqtree` if needed. The executable path, version and checksum are recorded for each analysis. Run the Python script by its absolute path from any working directory.
+BoneMeal uses FastTree by default. It looks for `FastTree` or `fasttree` on `PATH`. To use IQ-TREE, add `--treemethod iqtree`. The default executable name for that method is `iqtree2`. In a Conda environment where the command is `iqtree`, add `--iqtree-bin iqtree`. For an executable installed outside `PATH`, provide its full path with `--fasttree-bin` or `--iqtree-bin`. Catalog previews and runs ending at `--stop-after search` skip tree inference. [IQ-TREE in Bioconda](https://bioconda.github.io/recipes/iqtree/README.html)
+
+If you manage the external programs separately, you can install Biopython in a Python virtual environment with `python3 -m pip install biopython`. BoneMeal records the path, version and checksum of each executable it uses. You can run the Python script by its absolute path from any working directory.
 
 ## Start an analysis
 
@@ -22,6 +25,12 @@ Prepare a protein FASTA with the sequences you want to use as baits. Use unique 
 ```bash
 python3 bonemeal.py --baits <bait_fasta> --subject <proteome_fasta> --out <output_dir> --cpu 4
 python3 bonemeal.py --baits <bait_fasta> --subjectdir <proteome_dir> --out <output_dir> --cpu 8 --treemethod both --references <references_tsv>
+```
+
+For example, to infer an IQ-TREE phylogeny from local sequences when the executable is named `iqtree`, run the following.
+
+```bash
+python3 bonemeal.py --baits <bait_fasta> --subject <proteome_fasta> --out <output_dir> --cpu 4 --treemethod iqtree --iqtree-bin iqtree
 ```
 
 The optional reference TSV describes evidence you have already curated. Use `tree_id` for the bait FASTA identifier or the normalized ID of a known tip. The columns `species` and `evidence_level` are used for annotation if present. Set `use_as_bait` to `yes` for a row that must resolve to a bait. The existing `metadata/FAMILY_references.tsv` and `metadata_examples/` are compatible. With no table, all baits are marked with uncertain evidence. A row identifying a missing or ambiguous sequence is reported as an error.
@@ -44,6 +53,24 @@ Family, order, and BUSCO completeness require an assembly-keyed TSV supplied wit
 ```bash
 python3 bonemeal.py --bogaplant <bogaplant_path> --taxonomy <taxonomy_tsv> --order <order> --list-proteomes
 ```
+
+### Retrieve BoGAPlant proteomes from bonndata
+
+Use `--bogaplant-remote` to select proteomes from the released BoGAPlant dataset. The default release is `1.0`. Set `--bogaplant-version <version>` to pin a release explicitly. Species, genus, family, order, assembly and protein BUSCO completeness come from the release catalog and metadata. The selectors work as in local mode, and an optional `--taxonomy` TSV can supplement or override the published fields. [BoGAPlant dataset](https://doi.org/10.60507/FK2/RCVDCT)
+
+Preview the selected files before downloading any species archives. The first preview retrieves the release catalog and metadata table. The output shows each file’s archive size, expected download bytes, checksum and source (`local`, `cache` or `download`).
+
+```bash
+python3 bonemeal.py --bogaplant-remote --bogaplant-version 1.0 --order <order> --min-busco 70 --list-proteomes
+python3 bonemeal.py --bogaplant-remote --bogaplant-version 1.0 --species <species> --proteome-cache <cache_dir> --baits <bait_fasta> --out <output_dir> --cpu 4
+python3 bonemeal.py --bogaplant-remote --bogaplant-version 1.0 --assembly <assembly_accession> --bogaplant-local <bogaplant_path> --proteome-cache <cache_dir> --max-download-mib 0 --list-proteomes
+```
+
+Supply `--bogaplant-local` if you already have BoGAPlant peptides. BoneMeal reuses a local file only when its checksum matches the selected release. Otherwise it checks the persistent cache, then retrieves the species archive if needed. The default cache is `$XDG_CACHE_HOME/bonemeal/bogaplant` or `~/.cache/bonemeal/bogaplant`. Different releases use separate subdirectories. Keep the cache separate from the output directory so multiple jobs can use it.
+
+The release publishes species archives containing the genome, GFF, CDS and protein FASTA. BoneMeal requests only the selected archives through the Dataverse Data Access API. It verifies the archive checksum, extracts the expected peptide FASTA, verifies the published peptide checksum, and retains the FASTA with its original headers. Archives are temporary. BoneMeal avoids writing the genomes, GFFs and CDSs to disk. [Dataverse Data Access API](https://guides.dataverse.org/en/latest/api/dataaccess.html)
+
+`--max-download-mib` limits the sum of the archive sizes in the catalog before transfer. The default is 1,024 MiB. A value of zero permits only local or cached peptide FASTAs. Estimates exclude the small metadata request, the Dataverse ZIP wrapper and any retransmitted bytes. For a retryable transfer failure, BoneMeal makes up to three attempts and respects short `Retry-After` delays. A retried transfer starts again at the beginning of that archive because the tested bonndata ZIP endpoint streams whole files. Validated proteomes remain available across interruptions. The version, source file IDs, URLs and checksums are recorded in `run.json`, and retrieval events are recorded in `commands.jsonl`.
 
 ## Search, alignment, and inference
 
@@ -83,3 +110,17 @@ The original scripts for inspecting reference neighborhoods and preparing candid
 Use a new or empty output directory. To restart, repeat the command with the same inputs and settings and append `--resume`. BoneMeal verifies input and completed-stage checksums. A failed stage is run again from the last published stage, including the last completed proteome in a search. An interrupted MAFFT or IQ-TREE stage restarts that stage. A `--stop-after search` or `--stop-after alignment` run can be continued by increasing the stop point on resume. Use another output directory for changed scientific settings, changed software, or inconsistent results.
 
 Use `--cpu` for the total allocation. Proteomes are searched sequentially and BLASTp and MAFFT use that thread limit. IQ-TREE also receives that limit, and standard FastTree is single-threaded. Independent runs can use separate output directories. Databases and raw BLAST tables are temporary by default. Use `--db-cache <cache_dir>` to share matching database indexes across analyses and `--keep-raw-hits` to retain the raw tables.
+
+## Running tests
+
+```bash
+python3 -m unittest discover -s tests -p test_bonndata.py -v
+```
+
+The provider tests run offline by default. To include a live test against bonndata, set `BONEMEAL_LIVE_BONNDATA=1`. That test downloads the release metadata and one archive, with an archive budget of 29 MiB.
+
+## Using BoneMeal from a job worker
+
+A job worker can call `BonndataProvider.inventory()`, `plan()` and `materialize()` independently of the CLI. The provider returns the same proteome records and local FASTA paths used by local runs. The job worker can then call `bonemeal_core.workflow.execute()` with the validated configuration and tools. The retrieval layer is independent of BLASTp, alignment and tree inference.
+
+For a shared installation, agree on versioned storage for proteomes and search indexes, retention and backup policies, job scheduling, CPU and memory limits and workspaces for concurrent users. Define how users submit baits, how jobs resume or are cancelled, and how outputs and logs are retrieved. Shared BLAST indexes can already be configured with `--db-cache`. A shared DIAMOND database would require a separately validated search backend and per-proteome ranking semantics.

@@ -12,8 +12,11 @@ import signal
 import sys
 
 from bonemeal_core import __version__
+from bonemeal_core.bonndata import (BonndataProvider, DEFAULT_MAX_MIB, DEFAULT_VERSION, default_cache)
 from bonemeal_core.execution import Run, executable, file_identity, lock, write_json
-from bonemeal_core.inputs import PROTEOME_COLUMNS, absolute_file, protein_records, select_proteomes, tsv_writer
+from bonemeal_core.inputs import (PROTEOME_COLUMNS, absolute_file, filter_bogaplant,
+                                  select_proteomes, tsv_writer)
+from bonemeal_core.workflow import execute, methods
 
 
 def positive(text):
@@ -53,6 +56,7 @@ def parser():
     mode.add_argument("--subject", type=Path, help="single protein FASTA")
     mode.add_argument("--subjectdir", type=Path, help="directory of .fa/.faa/.fasta protein files")
     mode.add_argument("--bogaplant", type=Path, help="local BoGAPlant root or pep directory")
+    mode.add_argument("--bogaplant-remote", action="store_true", help="retrieve selected BoGAPlant proteomes from bonndata")
     inputs.add_argument("--baits", type=Path, help="bait protein FASTA, required for analysis")
     inputs.add_argument("--out", type=Path, help="separate output directory, required for analysis")
     inputs.add_argument("--references", type=Path, help="reference TSV with a tree_id column")
@@ -70,6 +74,15 @@ def parser():
                       help="retain all matches, or require at most one proteome per species")
     taxa.add_argument("--min-busco", type=between(0, 100), metavar="PERCENT",
                       help="minimum complete BUSCO percentage; excludes unknown scores")
+
+    remote = cli.add_argument_group("bonndata downloads")
+    remote.add_argument("--bogaplant-version", metavar="MAJOR.MINOR",
+                        help=f"published BoGAPlant version (defaults to {DEFAULT_VERSION})")
+    remote.add_argument("--proteome-cache", type=Path,
+                        help="persistent download cache (defaults to $XDG_CACHE_HOME/bonemeal/bogaplant or ~/.cache)")
+    remote.add_argument("--bogaplant-local", type=Path, help="optional local BoGAPlant root for checksum-verified reuse")
+    remote.add_argument("--max-download-mib", type=nonnegative, metavar="MIB",
+                        help=f"maximum selected archive size in MiB (defaults to {DEFAULT_MAX_MIB}; 0 allows reuse only)")
 
     search = cli.add_argument_group("BLASTp search and filtering")
     search.add_argument("--number", type=positive, default=10, help="maximum HSPs per bait per proteome")
@@ -125,9 +138,12 @@ def parse_args(argv):
         cli.error("--resume is an analysis option")
     taxa = (args.taxonomy, args.species, args.genus, args.family, args.order, args.assembly,
             args.species_list, args.assembly_list, args.assembly_policy != "all", args.min_busco is not None)
-    if any(taxa) and not args.bogaplant:
-        cli.error("taxonomic and assembly selectors require --bogaplant")
-    if (args.family or args.order or args.min_busco is not None) and not args.taxonomy:
+    if any(taxa) and not (args.bogaplant or args.bogaplant_remote):
+        cli.error("taxonomic and assembly selectors require --bogaplant or --bogaplant-remote")
+    remote_options = (args.bogaplant_version, args.proteome_cache, args.bogaplant_local, args.max_download_mib)
+    if any(option is not None for option in remote_options) and not args.bogaplant_remote:
+        cli.error("bonndata download options require --bogaplant-remote")
+    if (args.family or args.order or args.min_busco is not None) and not (args.taxonomy or args.bogaplant_remote):
         cli.error("--family, --order, and --min-busco require --taxonomy")
     if any(0 < replicates < 1000 for replicates in (args.alrt, args.ufboot)):
         cli.error("--alrt and --ufboot must be 0 or at least 1000")
@@ -136,10 +152,6 @@ def parse_args(argv):
     if args.iqtree_fast and (args.alrt or args.ufboot):
         cli.error("use the full IQ-TREE search with --alrt or --ufboot")
     return args
-
-
-def methods(args):
-    return ["fasttree", "iqtree"] if args.treemethod == "both" else [args.treemethod]
 
 
 def load_tools(args):
@@ -167,7 +179,7 @@ def paths_and_provenance(args, proteomes):
             setattr(args, key, path)
             extra[key] = {"path": str(path), **file_identity(path)}
     config = {name: str(value) if isinstance(value, Path) else value for name, value in vars(args).items()
-              if name not in {"resume", "out", "list_proteomes", "stop_after"}}
+              if name not in {"resume", "out", "list_proteomes", "stop_after", "max_download_mib"}}
     entries = [{**asdict(item), "path": str(item.path), **file_identity(item.path)} for item in proteomes]
     root = Path(__file__).resolve().parent
     code = [Path(__file__).resolve(), *sorted((root / "bonemeal_core").glob("*.py")),
@@ -197,45 +209,28 @@ def prepare_results(out, config, tools, resume):
     write_json(manifest, {"configuration": config, "executables": tools})
 
 
-def execute(run, args, config, tools):
-    from bonemeal_core.annotations import annotate
-    from bonemeal_core.phylogeny import align, assemble, infer, trim
-    from bonemeal_core.search import collect
+def remote_selection(args):
+    cache = (args.proteome_cache or default_cache()).expanduser().resolve()
+    local = args.bogaplant_local.expanduser().resolve() if args.bogaplant_local else None
+    if local and (local == cache or local in cache.parents):
+        raise ValueError("Keep the cache outside the local BoGAPlant collection")
+    if args.out:
+        out = args.out.expanduser().resolve()
+        if out == cache or out in cache.parents or cache in out.parents:
+            raise ValueError("Use separate, non-nested --out and --proteome-cache directories")
+    provider = BonndataProvider(cache, args.bogaplant_version or DEFAULT_VERSION)
+    proteomes = filter_bogaplant([entry.proteome for entry in provider.inventory().values()], args)
+    return provider, provider.plan(proteomes, local)
 
-    out = run.out
-    entries = config["entries"]
 
-    def snapshot(directory):
-        bait = directory / "baits.fasta"
-        shutil.copyfile(args.baits, bait)
-        if file_identity(bait)["sha256"] != config["input_files"]["baits"]["sha256"]:
-            raise ValueError("Bait FASTA changed during initialization")
-        with (directory / "proteomes.tsv").open("w", encoding="utf-8", newline="") as handle:
-            tsv_writer(handle, [*PROTEOME_COLUMNS, "size", "sha256"]).writerows(entries)
-        return {"proteomes": len(entries)}
-
-    run.stage("inputs", snapshot)
-    bait_path = out / "inputs/baits.fasta"
-    baits = {protein.id: protein for protein in protein_records(bait_path)}
-    reports = [run.stage(f"search/{index:05d}",
-                         lambda path: collect(run, path, entry, bait_path, baits, args, tools))
-               for index, entry in enumerate(entries, 1)]
-    counts = {"dataset": run.stage("dataset", lambda path: assemble(
-        path, entries, reports, out / "search", args.baits, baits, args))}
-    if args.stop_after != "search":
-        counts["alignment"] = run.stage("alignment", lambda path: align(
-            run, path, out / "dataset/all.fasta", args, tools["mafft"]))
-        counts["trim"] = run.stage("trim", lambda path: trim(
-            run, path, out / "alignment/aligned.fasta", out / "dataset/bait_ids.txt", args.occupancy))
-    if args.stop_after == "tree":
-        for method in methods(args):
-            counts[method] = run.stage(f"trees/{method}", lambda path: infer(
-                run, path, out / "trim/trimmed.fasta", method, args, tools[method]))
-            counts[f"{method}_itol"] = run.stage(f"itol/{method}", lambda path: annotate(
-                run, path, out / f"trees/{method}/tree.nwk", out / "dataset/sequence_mapping.tsv", args))
-    run.event(event="run_completed", stop_after=args.stop_after)
-    run.status("complete", through=args.stop_after, counts=counts)
-    print(f"BoneMeal completed through {args.stop_after}: {out}", flush=True)
+def preview_remote(provider, plan):
+    fields = ["dataset_version", *PROTEOME_COLUMNS, *plan[0].listing().keys()]
+    tsv_writer(sys.stdout, fields).writerows(
+        {"dataset_version": provider.version, **asdict(item.entry.proteome),
+         "path": item.path, **item.listing()} for item in plan)
+    total = sum(item.download_bytes for item in plan)
+    print(f"BoGAPlant {provider.version}: {len(plan)} proteomes, "
+          f"{total:,} archive bytes to download before ZIP overhead", file=sys.stderr)
 
 
 def main(argv=None):
@@ -244,10 +239,14 @@ def main(argv=None):
         return inspect(argv[1:])
     args = parse_args(argv)
     try:
-        proteomes = select_proteomes(args)
         if args.list_proteomes:
-            tsv_writer(sys.stdout, PROTEOME_COLUMNS).writerows(asdict(item) for item in proteomes)
+            if args.bogaplant_remote:
+                preview_remote(*remote_selection(args))
+            else:
+                tsv_writer(sys.stdout, PROTEOME_COLUMNS).writerows(
+                    asdict(item) for item in select_proteomes(args))
             return 0
+        args.baits = absolute_file(args.baits)
         tools = load_tools(args)
         out = args.out.expanduser().resolve()
         if args.db_cache:
@@ -261,7 +260,19 @@ def main(argv=None):
             raise ValueError(f"{out}: no BoneMeal run to resume")
         if (out / "run.json").is_file() and not args.resume:
             raise ValueError(f"{out}: run already exists; use --resume or a new output directory")
+        if args.bogaplant_remote:
+            provider, plan = remote_selection(args)
+            metadata_bytes = provider.bytes_received
+            total = sum(item.download_bytes for item in plan)
+            print(f"BoGAPlant {provider.version}: {len(plan)} selected proteomes, "
+                  f"{total:,} archive bytes to download before ZIP overhead", file=sys.stderr, flush=True)
+            budget = DEFAULT_MAX_MIB if args.max_download_mib is None else args.max_download_mib
+            proteomes = provider.materialize(plan, budget)
+        else:
+            proteomes = select_proteomes(args)
         config = paths_and_provenance(args, proteomes)
+        if args.bogaplant_remote:
+            config["bogaplant_release"] = provider.provenance(plan)
         out.mkdir(parents=True, exist_ok=True)
         with lock(out / ".bonemeal.lock"):
             prepare_results(out, config, tools, args.resume)
@@ -270,6 +281,11 @@ def main(argv=None):
             run = Run(out, args.cpu)
             run.event(event="run_started", argv=[sys.argv[0], *argv], cwd=os.getcwd(),
                       stop_after=args.stop_after, resume=args.resume)
+            if args.bogaplant_remote:
+                run.event(event="bogaplant_retrieval", dataset_version=provider.version,
+                          metadata_bytes_received=metadata_bytes,
+                          peptide_download_bytes_received=provider.bytes_received - metadata_bytes,
+                          proteomes=[{"proteome": item.entry.proteome.proteome, **item.listing()} for item in plan])
             try:
                 execute(run, args, config, tools)
             except (Exception, KeyboardInterrupt) as error:
