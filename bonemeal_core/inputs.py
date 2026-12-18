@@ -165,8 +165,9 @@ def add_taxonomy(proteomes, metadata):
         for attribute in ("species", "genus"):
             if row.get(attribute) and key(row[attribute]) != key(getattr(item, attribute)):
                 raise ValueError(f"{metadata}: {attribute} disagrees with FASTA name for {item.assembly}")
-        output.append(replace(item, family=row.get("family", ""), order=row.get("order", ""),
-                              busco_complete=row.get("busco_complete", "")))
+        output.append(replace(item, family=row.get("family") or item.family,
+                              order=row.get("order") or item.order,
+                              busco_complete=row.get("busco_complete") or item.busco_complete))
     return output
 
 
@@ -187,6 +188,11 @@ def select_proteomes(args):
     proteomes = boga_inventory(root)
     if not proteomes:
         raise ValueError(f"No BoGAPlant species__accession__vN.pep.fasta files in {root}")
+    return filter_bogaplant(proteomes, args)
+
+
+def filter_bogaplant(proteomes, args):
+    """Apply the same selectors to local and remote BoGAPlant records."""
     names = {item.proteome for item in proteomes}
     if len(names) != len(proteomes):
         raise ValueError(f"Duplicate BoGAPlant proteome names in {root}; choose a single dataset")
@@ -219,4 +225,3 @@ def select_proteomes(args):
         if len(species) != len(set(species)):
             raise ValueError("Multiple selected proteomes for a species; select accessions or use --assembly-policy all")
     return sorted(selected, key=lambda item: item.proteome)
-
